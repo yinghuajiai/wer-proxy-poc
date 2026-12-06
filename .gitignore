@@ -1,0 +1,22 @@
+# 构建产物
+build/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+
+# 测试产物
+*.exe
+*.dll
+!src/*
+
+# 日志
+*.log
+proxy.log
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
