@@ -1,0 +1,61 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build
+        shell: pwsh
+        run: |
+          ./build.ps1
+
+      - name: Verify exports
+        shell: pwsh
+        run: |
+          # 导出表必须与游戏期望的 4 个函数逐字一致，否则游戏启动时
+          # 会报「找不到入口点」而直接闪退。
+          $expected = @(
+            'OutOfProcessExceptionEventCallback',
+            'OutOfProcessExceptionEventDebuggerLaunchCallback',
+            'OutOfProcessExceptionEventSignatureCallback',
+            'initWERHandler'
+          )
+          $out = & dumpbin /exports build\WERHandler.dll
+          foreach ($name in $expected) {
+            if (-not ($out -match [regex]::Escape($name))) {
+              throw "missing export: $name"
+            }
+          }
+          Write-Host "all $($expected.Count) exports present"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WERHandler-dll
+          path: build/WERHandler.dll
+          if-no-files-found: error
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/WERHandler.dll
+          generate_release_notes: true
