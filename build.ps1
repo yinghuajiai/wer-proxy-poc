@@ -3,12 +3,39 @@
 
 $ErrorActionPreference = "Stop"
 
-$VSROOT  = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools"
-$SDK     = "C:\Program Files (x86)\Windows Kits\10"
+function Find-Sdk {
+    foreach ($root in @("${env:ProgramFiles(x86)}\Windows Kits\10",
+                        "C:\Program Files\Windows Kits\10",
+                        "${env:ProgramFiles}\Windows Kits\10")) {
+        if (Test-Path "$root\Include") { return $root }
+    }
+    return $null
+}
+$SDK = Find-Sdk
+if (-not $SDK) { throw "Windows SDK not found" }
+
+# 用 vswhere 找 MSVC 安装位置 —— 本地通常是 BuildTools，GitHub Actions 上是
+# Enterprise，硬编码其中任何一个都会在另一个环境里失败。
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path $vswhere) {
+    $VSROOT = & $vswhere -latest -products * `
+                          -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+                          -property installationPath 2>$null | Select-Object -First 1
+}
+if (-not $VSROOT) {
+    # 兜底：常见安装位置
+    foreach ($c in @("${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools",
+                     "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise",
+                     "${env:ProgramFiles}\Microsoft Visual Studio\2022\Community",
+                     "${env:ProgramFiles}\Microsoft Visual Studio\2022\Professional")) {
+        if (Test-Path "$c\VC\Tools\MSVC") { $VSROOT = $c; break }
+    }
+}
+if (-not $VSROOT) { throw "Visual Studio (with C++ tools) not found" }
 
 $msvc = Get-ChildItem "$VSROOT\VC\Tools\MSVC" -Directory -ErrorAction SilentlyContinue |
         Sort-Object Name -Descending | Select-Object -First 1
-if (-not $msvc) { throw "MSVC toolchain not found" }
+if (-not $msvc) { throw "MSVC toolchain not found under $VSROOT" }
 $VCTOOLS = $msvc.FullName
 
 $sdkdir = Get-ChildItem "$SDK\Include" -Directory -ErrorAction SilentlyContinue |

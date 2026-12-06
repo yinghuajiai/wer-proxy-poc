@@ -62,24 +62,62 @@ WERHandler_orig.dll
 
 > 如果提示需要管理员权限：点「继续」。如果提示文件被占用，先完全关闭游戏。
 
-### 第 3 步：放入三个文件
+### 第 3 步：放入两个文件
 
-| 文件 | 从哪来 | 放到哪 |
+需要往游戏目录里放**两个**文件：
+
+| # | 文件 | 从哪来 |
 |---|---|---|
-| `WERHandler.dll` | 本仓库 Releases 下载 | 游戏目录 |
-| `ForceCloseOreUI.dll` | [ForceCloseOreUI-windows](https://github.com/yinghuajimew/ForceCloseOreUI-windows) 的 Actions 构建产物 | 游戏目录 |
+| 1 | `WERHandler.dll` | 自己编译，或从本仓库 Releases / Actions 下载（见下） |
+| 2 | `ForceCloseOreUI.dll` | [ForceCloseOreUI-windows](https://github.com/yinghuajimew/ForceCloseOreUI-windows) 的 Actions 构建产物 |
+
+> 注意第 1 个是 `WERHandler.dll`（**不带 `_orig`**）。
+> `WERHandler_orig.dll` 是第 2 步改名出来的，已经在那儿了，这里不要再放它。
 
 放完之后，游戏目录里应该有这四样东西：
 
 ```
 游戏目录\
 ├── Minecraft.Windows.exe       ← 游戏本体（不动它）
-├── WERHandler.dll              ← 我们的代理（新放的）
-├── WERHandler_orig.dll         ← 原来的文件（刚改的名）
-└── ForceCloseOreUI.dll         ← mod 本体（新放的）
+├── WERHandler_orig.dll         ← 原来的文件（第 2 步改的名）
+├── WERHandler.dll              ← 本仓库的代理（第 3 步放入 #1）
+└── ForceCloseOreUI.dll         ← mod 本体（第 3 步放入 #2）
 ```
 
 **完成。直接启动游戏即可。**
+
+---
+
+#### 那个 `WERHandler.dll` 从哪来
+
+本仓库目前**还没有发布过 Release**，所以最可靠的办法是自己编译：
+
+**要求**：Visual Studio 2022（含「使用 C++ 的桌面开发」工作负载）+ Windows SDK
+
+```powershell
+.\build.ps1
+```
+
+产物在 `build\WERHandler.dll`。脚本会自动找 MSVC 和 SDK 的位置
+（通过 `vswhere`，也支持 Build Tools / Enterprise / Community），
+不需要先跑 `vcvars64.bat`。
+
+编译完成后会打印导出表，应该正好是这四个：
+
+```
+OutOfProcessExceptionEventCallback
+OutOfProcessExceptionEventDebuggerLaunchCallback
+OutOfProcessExceptionEventSignatureCallback
+initWERHandler
+```
+
+如果以后本仓库有了 Release 或 Actions 产物，也可以直接从那儿下：
+
+- **Releases** 页面 —— 打 `v*` tag 时自动生成
+- **Actions** → 选一次绿色的 `build` 运行 → 底部 **Artifacts** → `WERHandler-dll`
+
+> 没有编译环境的话，可以找已经编译好的人要一份。这个 DLL 不包含任何
+> 机器特定信息，任何人编出来的都一样能用。
 
 ### 第 4 步：确认生效
 
