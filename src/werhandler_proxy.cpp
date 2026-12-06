@@ -164,31 +164,47 @@ static void QueueModLoad(const char* why);
 // ---------------------------------------------------------------------------
 extern "C" {
 
-__declspec(dllexport) void __stdcall OutOfProcessExceptionEventCallback() {
+// ---------------------------------------------------------------------------
+// 三个 WER 回调。
+//
+// **必须原样透传全部参数，而且返回 BOOL。** 早期版本按 `void()` 转发，
+// 直接把三个参数吞掉 —— 反汇编原函数第一段就有：
+//
+//     mov dword ptr [r8],0        ; 第 3 个参数是输出指针，被写 0
+//     test rdx,rdx                ; 第 2 个参数
+//     cmp qword ptr [rdx+580h],0  ; 解引用 rdx+0x580
+//
+// 参数被吞后 r8/rdx 是垃圾值，往野指针写 0 立刻崩 —— 而且崩在 WER 自己的
+// 崩溃处理里，表现就是「游戏没崩，但弹出崩溃报告」。
+//
+// 用 __cdecl 而不是 __stdcall：x64 只有一个调用约定，写 __stdcall 会被
+// 编译器当成 __cdecl 处理，但保留原名更清楚。
+// ---------------------------------------------------------------------------
+using WerCallbackFn = BOOL(WINAPI*)(void* a1, void* a2, void* a3, void* a4);
+
+static BOOL ForwardWerCallback(const char* name, void* a1, void* a2, void* a3, void* a4) {
     InterlockedExchange(&g_exportCalled, 1);
-    using Fn = void(__stdcall*)();
-    if (auto fn = RealProc<Fn>("OutOfProcessExceptionEventCallback")) {
-        LogLine("fwd OutOfProcessExceptionEventCallback");
-        fn();
+    if (auto fn = RealProc<WerCallbackFn>(name)) {
+        BOOL r = fn(a1, a2, a3, a4);
+        return r;
     }
+    LogLine("orig missing callback %s", name);
+    return FALSE;
 }
 
-__declspec(dllexport) void __stdcall OutOfProcessExceptionEventDebuggerLaunchCallback() {
-    InterlockedExchange(&g_exportCalled, 1);
-    using Fn = void(__stdcall*)();
-    if (auto fn = RealProc<Fn>("OutOfProcessExceptionEventDebuggerLaunchCallback")) {
-        LogLine("fwd OutOfProcessExceptionEventDebuggerLaunchCallback");
-        fn();
-    }
+__declspec(dllexport) BOOL WINAPI OutOfProcessExceptionEventCallback(
+        void* a1, void* a2, void* a3, void* a4) {
+    return ForwardWerCallback("OutOfProcessExceptionEventCallback", a1, a2, a3, a4);
 }
 
-__declspec(dllexport) void __stdcall OutOfProcessExceptionEventSignatureCallback() {
-    InterlockedExchange(&g_exportCalled, 1);
-    using Fn = void(__stdcall*)();
-    if (auto fn = RealProc<Fn>("OutOfProcessExceptionEventSignatureCallback")) {
-        LogLine("fwd OutOfProcessExceptionEventSignatureCallback");
-        fn();
-    }
+__declspec(dllexport) BOOL WINAPI OutOfProcessExceptionEventDebuggerLaunchCallback(
+        void* a1, void* a2, void* a3, void* a4) {
+    return ForwardWerCallback("OutOfProcessExceptionEventDebuggerLaunchCallback", a1, a2, a3, a4);
+}
+
+__declspec(dllexport) BOOL WINAPI OutOfProcessExceptionEventSignatureCallback(
+        void* a1, void* a2, void* a3, void* a4) {
+    return ForwardWerCallback("OutOfProcessExceptionEventSignatureCallback", a1, a2, a3, a4);
 }
 
 // exe 唯一真正调用的导出。
@@ -276,13 +292,15 @@ static HMODULE LoadMod() {
 //   A) 在某个导出被调用时加载（那时锁一定已释放）—— 见 initWERHandler
 //   B) 线程里等到"确定已经离开 DllMain"再动手
 //
-// 这里两者都用：线程里最多等 kLoaderLockGraceMs 毫秒，然后无论导出有没有
-// 被调用都尝试一次；如果还在锁内，这次尝试会失败但不会永久卡死（用
-// LoadLibraryEx + LOAD_LIBRARY_AS_DATAFILE 探测不行，就直接跳过）。
+// **只走 A，不走 B。** 早期版本让 init thread 也参与竞争，结果出现过一次
+// 「mod loaded OK 但 DllMain 完全没跑」——线程抢在游戏初始化早期就 LoadLibrary，
+// 模块被映射了，但 mod 的 DllMain 卡在加载器锁上一直排不上，最终什么都没写。
+// 所以现在 init thread 只做预热（加载 orig），**从不**投递 mod 加载；
+// 投递权只给「导出被调用」这一条路径。
 //
-// 实际最常用的是 A：游戏的加载器解析完导入表后，第一件事就是调
-// initWERHandler，那时锁早已释放。
-static const DWORD kLoaderLockGraceMs = 3000;
+// 如果某个版本的游戏从不调用 initWERHandler，那就退化成有超时的兜底：
+// init thread 观察到导出确实没被调用、且时间超过 kFallbackWaitMs，才允许投递。
+static const DWORD kFallbackWaitMs = 8000;
 
 static volatile LONG g_modLoadAttempted = 0;
 static volatile LONG g_modLoaded = 0;
@@ -295,14 +313,22 @@ static DWORD WINAPI ModLoadThread(LPVOID param) {
     const char* why = (const char*)param;
     LogLine("mod load thread start (trigger: %s)", why);
 
-    // 给调用栈一点时间返回，确保加载器锁已释放
-    Sleep(200);
+    // 给调用栈返回的时间。实测 200ms 在「导出被调用」路径上够用，
+    // 但游戏刚启动时其他线程可能仍在初始化，加长到 1200ms 更稳。
+    // 代价只是 mod 晚 1 秒生效，用户感知不到。
+    Sleep(1200);
 
-    if (LoadMod()) {
+    DWORD t0 = GetTickCount();
+    HMODULE m = LoadMod();
+    DWORD dt = GetTickCount() - t0;
+
+    if (m) {
         InterlockedExchange(&g_modLoaded, 1);
-        LogLine("=== mod loaded (trigger: %s) ===", why);
+        // 验证 mod 的 DllMain 是否真的在跑：拿它导出的符号确认模块可用。
+        // （mod 目前不导出任何东西，这里只记一条，便于对照 debug.log 是否出现）
+        LogLine("=== mod loaded (trigger: %s, took %lu ms) ===", why, dt);
     } else {
-        LogLine("!!! mod NOT loaded (trigger: %s)", why);
+        LogLine("!!! mod NOT loaded (trigger: %s, took %lu ms)", why, dt);
     }
     return 0;
 }
@@ -345,22 +371,31 @@ static DWORD WINAPI InitThread(LPVOID) {
         LogLine("host exe: %s", host);
     LogLine("is Minecraft host: %s", IsMinecraftHost() ? "YES" : "no");
 
-    // 真实实现必须在锁外加载，否则一样会卡。放到这里也可能撞上锁，
-    // 但它是被转发调用时才真正需要的，所以失败也不致命 —— 转发函数里
-    // 还会再试一次。
+    // 先加载真实实现。这是转发的前提：如果游戏在我们准备好之前就调
+    // initWERHandler，转发函数自己还会再试一次，所以这里失败不致命。
     RealWerHandler();
 
-    // 观察导出是否已经被调用：被调用过说明加载器锁一定已释放。
-    if (!InterlockedCompareExchange(&g_exportCalled, 0, 0)) {
-        for (DWORD waited = 0; waited < kLoaderLockGraceMs; waited += 50) {
-            if (InterlockedCompareExchange(&g_exportCalled, 0, 0))
-                break;
-            Sleep(50);
-        }
+    // 等导出被调用。游戏在解析完导入表后很快会调 initWERHandler，
+    // 那一刻之后加载器锁一定已释放，是加载 mod 最安全的时机。
+    for (DWORD waited = 0; waited < kFallbackWaitMs; waited += 50) {
+        if (InterlockedCompareExchange(&g_exportCalled, 0, 0))
+            break;
+        Sleep(50);
     }
-    LogLine("export called: %s", InterlockedCompareExchange(&g_exportCalled, 0, 0) ? "yes" : "no");
 
-    QueueModLoad("init thread");
+    const bool called = InterlockedCompareExchange(&g_exportCalled, 0, 0) != 0;
+    LogLine("export called: %s", called ? "yes" : "no");
+
+    if (called) {
+        // 正常路径：导出已经走过，锁早已释放。
+        // 但它自己会投递加载；这里只补一次幂等调用（已投递则直接返回）。
+        QueueModLoad("init thread (export already called)");
+    } else {
+        // 兜底：这个版本的游戏居然没调 initWERHandler。
+        // 等到现在（8 秒）也没等到，就自己上，否则 mod 永远不会加载。
+        LogLine("WARNING: initWERHandler never called; falling back");
+        QueueModLoad("init thread (fallback, export never called)");
+    }
     return 0;
 }
 

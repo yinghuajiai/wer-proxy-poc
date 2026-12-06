@@ -1,4 +1,4 @@
-# Build WERHandler.dll proxy directly with cl (no vcvars needed).
+﻿# Build WERHandler.dll proxy directly with cl (no vcvars needed).
 # Requires MSVC toolchain + Windows SDK.
 
 $ErrorActionPreference = "Stop"
