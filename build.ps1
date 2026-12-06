@@ -39,8 +39,9 @@ if (-not $msvc) { throw "MSVC toolchain not found under $VSROOT" }
 $VCTOOLS = $msvc.FullName
 
 $sdkdir = Get-ChildItem "$SDK\Include" -Directory -ErrorAction SilentlyContinue |
-          Sort-Object Name -Descending | Select-Object -First 1
-if (-not $sdkdir) { throw "Windows SDK not found" }
+          Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+          Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (-not $sdkdir) { throw "Windows SDK version directory not found under $SDK\Include" }
 $SDKVER = $sdkdir.Name
 
 Write-Host ("MSVC : " + $VCTOOLS) -ForegroundColor Cyan
